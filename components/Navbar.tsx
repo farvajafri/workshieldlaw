@@ -10,6 +10,7 @@ export default function Navbar() {
     { href: "/how-it-works", label: "How We Win" },
     { href: "/results", label: "Our Results" },
     { href: "/about", label: "About Us" },
+    { href: "/attorneys", label: "Attorney Network" },
   ];
 
   return (
