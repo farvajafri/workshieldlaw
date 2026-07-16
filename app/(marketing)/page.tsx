@@ -441,6 +441,42 @@ export default function Home() {
         </div>
       </section>
 
+      {/* ATTORNEY NETWORK BANNER */}
+      <section style={{ backgroundColor: "#1a1033" }} className="py-16 border-t-4" >
+        <div className="max-w-7xl mx-auto px-6 flex flex-col lg:flex-row items-center justify-between gap-8">
+          <div className="text-center lg:text-left">
+            <p className="section-label mb-3" style={{ color: "#a78bfa" }}>
+              For Legal Professionals
+            </p>
+            <h2 className="text-3xl md:text-4xl font-black uppercase text-white mb-3">
+              Are You An Attorney?{" "}
+              <span style={{ color: "#a78bfa" }}>Join Our Network.</span>
+            </h2>
+            <p className="text-white/70 text-base max-w-xl">
+              Freelance attorneys and firms: pick up employment law cases through LexBridge,
+              our attorney marketplace. Apply to projects, set your terms, get paid.
+            </p>
+          </div>
+          <Link
+            href="/attorneys"
+            style={{
+              display: "inline-block",
+              backgroundColor: "#a78bfa",
+              color: "#1a1033",
+              padding: "16px 40px",
+              fontWeight: 800,
+              fontSize: "0.875rem",
+              letterSpacing: "0.08em",
+              textTransform: "uppercase",
+              textDecoration: "none",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Join The Network →
+          </Link>
+        </div>
+      </section>
+
       {/* BOTTOM CTA */}
       <section style={{ backgroundColor: "var(--orange)" }} className="py-20">
         <div className="max-w-4xl mx-auto px-6 text-center">
