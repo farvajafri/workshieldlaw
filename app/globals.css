@@ -1,69 +1,32 @@
 @import "tailwindcss";
 
-:root {
-  --navy: #0D1F3C;
-  --navy-dark: #071426;
-  --orange: #E85A1B;
-  --orange-light: #F47340;
-  --cream: #FAF8F4;
-  --cream-dark: #F0EDE6;
-  --text: #1A1A2E;
-  --muted: #6B7280;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  color: var(--text);
-  background: white;
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-serif), ui-serif, Georgia, serif;
 }
 
 html {
   scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
 }
 
-.btn-primary {
-  display: inline-block;
-  background: var(--orange);
-  color: white;
-  padding: 14px 32px;
-  font-weight: 700;
-  font-size: 0.875rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  transition: background 0.2s;
-  text-decoration: none;
+body {
+  @apply bg-white text-slate-900;
+  font-feature-settings: 'cv11', 'ss01';
 }
 
-.btn-primary:hover {
-  background: var(--orange-light);
-}
-
-.btn-outline {
-  display: inline-block;
-  border: 2px solid white;
-  color: white;
-  padding: 14px 32px;
-  font-weight: 700;
-  font-size: 0.875rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  transition: all 0.2s;
-  text-decoration: none;
-}
-
-.btn-outline:hover {
-  background: white;
-  color: var(--navy);
-}
-
-.section-label {
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  color: var(--orange);
+/* Form controls share one look across the app. */
+@layer components {
+  .input {
+    @apply block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-xs
+      placeholder:text-slate-400 transition
+      focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-500/10
+      disabled:cursor-not-allowed disabled:bg-slate-50;
+  }
+  .label {
+    @apply mb-1.5 block text-sm font-medium text-slate-700;
+  }
+  .hint {
+    @apply mt-1 text-xs text-slate-500;
+  }
 }
