@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { BadgeCheck, Check, Lock, MessageSquare, ShieldCheck, Zap } from 'lucide-react';
+import { BadgeCheck, Check, Landmark, Lock, MessageSquare, Paperclip, ShieldCheck, Zap } from 'lucide-react';
 import {
   approveTime,
   cancelOpportunity,
@@ -48,7 +48,15 @@ import {
   timeAgo,
 } from '@/lib/format';
 import { requireUser } from '@/lib/session';
+import { markNotificationsRead } from '@/lib/notify';
+import { paymentsEnabled } from '@/lib/config';
+import { listProjectFiles } from '@/lib/files';
+import { ESCROW_TYPES, canBePaid, getEngagementPayments, syncCheckoutSession } from '@/lib/payments';
+import { uploadLimits } from '@/lib/storage';
+import { FileList } from '@/components/file-list';
+import { Uploader } from '@/components/uploader';
 import { ApplyPanel, DeliveryForm, ReviewForm, RevisionForm, TimeLogForm } from './forms';
+import { PaymentPanel } from './payment-panel';
 
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> };
 
@@ -86,8 +94,14 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
   const u = await requireUser();
   const { id } = await params;
   const sp = await searchParams;
-  const row = await getOpportunity(id);
+  const payOn = paymentsEnabled();
+  let row = await getOpportunity(id);
   if (!row) notFound();
+  // Back from Stripe Checkout: apply the result now rather than waiting for the webhook.
+  if (payOn && row.p.clientId === u.id && sp.paid?.startsWith('cs_')) {
+    await syncCheckoutSession(sp.paid, id).catch((e) => console.error('checkout sync failed', e));
+    row = (await getOpportunity(id)) ?? row;
+  }
   const { p, poster, hired } = row;
   const type = typeOf(p.engagementType);
   const meta = ENGAGEMENT[type];
@@ -104,10 +118,15 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
   const myProposal = isOwner ? null : await getMyProposal(p.id, u.id);
   if (!isParticipant && !isOpen && !myProposal) notFound();
 
-  const [proposals, entries, reviews] = await Promise.all([
+  await markNotificationsRead(u.id, { projectId: p.id });
+
+  const [proposals, entries, reviews, files, pay, hiredCanBePaid] = await Promise.all([
     isOwner ? listProposals(p.id) : Promise.resolve([]),
     engaged && isParticipant && tracksTime ? listTimeEntries(p.id) : Promise.resolve([]),
     status === 'completed' && isParticipant ? listProjectReviews(p.id) : Promise.resolve([]),
+    listProjectFiles(p.id),
+    payOn && engaged && isParticipant ? getEngagementPayments(p) : Promise.resolve(null),
+    payOn && engaged && isParticipant ? canBePaid(p.hiredId) : Promise.resolve(false),
   ]);
   const reps = await getReputation([poster.id, ...(p.hiredId ? [p.hiredId] : []), ...proposals.map((r) => r.attorney.id)]);
 
@@ -119,6 +138,36 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
   const myReview = reviews.find((r) => r.reviewerId === u.id);
   const theirReview = reviews.find((r) => r.reviewerId !== u.id);
   const thread = (attorneyId: string) => `/messages/${p.id}/${attorneyId}`;
+
+  // Files: public posting documents for anyone who can see the page; confidential
+  // documents and work product only for the poster and the hired attorney.
+  const publicFiles = files.filter((f) => f.kind === 'posting' && f.scope === 'public');
+  const confidentialFiles = files.filter((f) => f.kind === 'posting' && f.scope === 'private');
+  const workFiles = files.filter((f) => f.kind === 'delivery');
+  const active = ['in_progress', 'delivered'].includes(status);
+  const ownerCanUpload = isOwner && !['completed', 'cancelled'].includes(status);
+  const hiredCanUpload = isHired && active;
+  const canDelete = (f: { id: string }) => {
+    const file = files.find((x) => x.id === f.id);
+    return Boolean(file && file.uploaderId === u.id && (file.kind === 'posting' ? ownerCanUpload : hiredCanUpload));
+  };
+  const limits = uploadLimits();
+
+  // With payments on, flat-fee work must be funded, and approved hourly time paid, before closing.
+  const funded = ['held', 'releasing', 'released'].includes(pay?.escrow?.status ?? '');
+  const completeBlocker = !pay
+    ? null
+    : ESCROW_TYPES.includes(type) && !funded
+      ? 'Fund the engagement before you mark it complete.'
+      : type === 'hourly' && pay.unpaidApprovedHours > 0
+        ? 'Pay for approved time before you close the engagement.'
+        : null;
+  const returnedFromCheckout = Boolean(sp.paid && isOwner && pay);
+  const paymentCleared =
+    returnedFromCheckout &&
+    (ESCROW_TYPES.includes(type) ? funded : type === 'subscription' ? Boolean(p.stripeSubscriptionId) : !pay!.hourly.some((x) => x.status === 'pending'));
+  const canApply = !p.verifiedOnly || u.verified === 1;
+  const needsPayouts = payOn && !u.payoutsEnabled;
 
   const [sectionHref, sectionLabel] = isOwner ? ['/postings', 'My postings'] : isHired ? ['/work', 'My work'] : ['/opportunities', 'Find work'];
 
@@ -136,6 +185,14 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
         </Alert>
       )}
 
+      {returnedFromCheckout && (
+        <Alert tone={paymentCleared ? 'success' : 'info'} className="mb-5">
+          {paymentCleared
+            ? 'Payment received. Thank you.'
+            : 'Stripe is confirming your payment. This page shows it as soon as it clears; you’ll also get a notification.'}
+        </Alert>
+      )}
+
       {/* Header */}
       <div className="mb-6">
         <div className="mb-2 flex flex-wrap items-center gap-1.5">
@@ -145,6 +202,11 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
           {p.instantBook && type === 'hearing' && isOpen && (
             <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">
               <Zap className="h-3 w-3 fill-current" aria-hidden /> Instant book
+            </span>
+          )}
+          {p.verifiedOnly && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+              <BadgeCheck className="h-3 w-3" aria-hidden /> Bar-verified attorneys only
             </span>
           )}
         </div>
@@ -167,15 +229,24 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
               <div className="space-y-4 px-5 py-4">
                 <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{p.report}</p>
                 {p.nextDate && <KeyValue label="Next court date">{formatDay(p.nextDate, 'long')}</KeyValue>}
+                {workFiles.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-slate-500">Files</div>
+                    <FileList files={workFiles} />
+                  </div>
+                )}
                 {isOwner && (
-                  <div className="flex flex-wrap items-start gap-2 border-t border-slate-100 pt-4">
-                    <form action={completeEngagement}>
-                      <input type="hidden" name="projectId" value={p.id} />
-                      <SubmitButton pendingText="Approving…">
-                        <Check className="h-4 w-4" aria-hidden /> Approve &amp; complete
-                      </SubmitButton>
-                    </form>
-                    <RevisionForm projectId={p.id} />
+                  <div className="space-y-2 border-t border-slate-100 pt-4">
+                    <div className="flex flex-wrap items-start gap-2">
+                      <form action={completeEngagement}>
+                        <input type="hidden" name="projectId" value={p.id} />
+                        <SubmitButton pendingText="Approving…" disabled={Boolean(completeBlocker)}>
+                          <Check className="h-4 w-4" aria-hidden /> Approve &amp; complete
+                        </SubmitButton>
+                      </form>
+                      <RevisionForm projectId={p.id} />
+                    </div>
+                    {completeBlocker && <p className="text-xs text-amber-700">{completeBlocker}</p>}
                   </div>
                 )}
               </div>
@@ -189,7 +260,16 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
                 title={type === 'hearing' ? 'After the hearing' : 'Ready to deliver?'}
                 sub={type === 'hearing' ? 'Send the attorney of record your report once you’ve appeared.' : 'Send your work product for review.'}
               />
-              <div className="px-5 py-4">
+              <div className="space-y-4 px-5 py-4">
+                <div className="space-y-2">
+                  <FileList files={workFiles} canDelete={canDelete} />
+                  <Uploader
+                    projectId={p.id}
+                    kind="delivery"
+                    limits={limits}
+                    label={type === 'hearing' ? 'Attach orders or notes' : 'Attach work product'}
+                  />
+                </div>
                 <DeliveryForm projectId={p.id} isHearing={type === 'hearing'} />
               </div>
             </Card>
@@ -369,6 +449,60 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
               </div>
             ))}
 
+          {/* Documents */}
+          {(publicFiles.length > 0 || (isParticipant && (confidentialFiles.length > 0 || workFiles.length > 0)) || ownerCanUpload || hiredCanUpload || (!isParticipant && confidentialFiles.length > 0)) && (
+            <Card id="documents">
+              <CardHeader
+                title={
+                  <span className="inline-flex items-center gap-1.5">
+                    <Paperclip className="h-4 w-4 text-slate-400" aria-hidden /> Documents
+                  </span>
+                }
+                sub={
+                  isOwner
+                    ? 'Files marked confidential are shared only with the attorney you hire.'
+                    : isHired
+                      ? 'Everything the poster shared with you, plus your work product.'
+                      : 'Files the poster shared with applicants.'
+                }
+              />
+              <div className="space-y-4 px-5 py-4">
+                {publicFiles.length > 0 && (
+                  <FileList files={publicFiles} canDelete={canDelete} />
+                )}
+                {isParticipant && confidentialFiles.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 flex items-center gap-1 text-xs font-medium text-slate-500">
+                      <Lock className="h-3 w-3" aria-hidden /> Confidential
+                    </div>
+                    <FileList files={confidentialFiles} canDelete={canDelete} />
+                  </div>
+                )}
+                {!isParticipant && confidentialFiles.length > 0 && (
+                  <p className="flex items-center gap-2 text-sm text-slate-500">
+                    <Lock className="h-4 w-4 text-slate-400" aria-hidden />
+                    {confidentialFiles.length} confidential document{confidentialFiles.length === 1 ? '' : 's'} unlock for the attorney who gets hired.
+                  </p>
+                )}
+                {isParticipant && workFiles.length > 0 && status !== 'in_progress' && (
+                  <div>
+                    <div className="mb-1.5 text-xs font-medium text-slate-500">Work product</div>
+                    <FileList files={workFiles} canDelete={canDelete} />
+                  </div>
+                )}
+                {publicFiles.length === 0 && !(isParticipant && (confidentialFiles.length || workFiles.length)) && !(!isParticipant && confidentialFiles.length) && (
+                  <p className="text-sm text-slate-500">
+                    {isOwner ? 'Add notices, orders, briefs or anything else the attorney will need.' : 'No documents yet.'}
+                  </p>
+                )}
+                {ownerCanUpload && (
+                  <Uploader projectId={p.id} kind="posting" limits={limits} allowConfidential defaultConfidential={!isOpen} label="Add documents" />
+                )}
+                {hiredCanUpload && status === 'delivered' && <Uploader projectId={p.id} kind="delivery" limits={limits} label="Add work product" />}
+              </div>
+            </Card>
+          )}
+
           {/* Proposals (owner) */}
           {isOwner && (isOpen || proposals.length > 0) && (
             <Card>
@@ -456,13 +590,43 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
               {/* Visitor, open, no proposal yet */}
               {!isParticipant && isOpen && (!myProposal || myProposal.status === 'withdrawn') && (
                 <>
-                  <ApplyPanel
-                    projectId={p.id}
-                    type={type}
-                    budget={p.budget}
-                    instantBook={Boolean(p.instantBook)}
-                    estimatedHours={p.estimatedHours}
-                  />
+                  {!canApply ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                        <BadgeCheck className="h-5 w-5 text-indigo-600" aria-hidden /> Bar-verified attorneys only
+                      </div>
+                      <p className="text-sm text-slate-600">
+                        {u.verificationStatus === 'pending'
+                          ? 'Your verification is in review. You can apply as soon as it’s approved.'
+                          : 'The poster asked for attorneys whose bar admission LexBridge has checked. It takes a minute to request.'}
+                      </p>
+                      {u.verificationStatus !== 'pending' && (
+                        <Link href="/profile#verification" className={btn('primary', 'sm', 'w-full')}>
+                          Get verified
+                        </Link>
+                      )}
+                    </div>
+                  ) : needsPayouts ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                        <Landmark className="h-5 w-5 text-slate-500" aria-hidden /> Set up payouts to apply
+                      </div>
+                      <p className="text-sm text-slate-600">
+                        Connect a bank account through Stripe so you can be paid when you’re hired. It takes a few minutes.
+                      </p>
+                      <Link href="/payments" className={btn('primary', 'sm', 'w-full')}>
+                        Set up payouts
+                      </Link>
+                    </div>
+                  ) : (
+                    <ApplyPanel
+                      projectId={p.id}
+                      type={type}
+                      budget={p.budget}
+                      instantBook={Boolean(p.instantBook)}
+                      estimatedHours={p.estimatedHours}
+                    />
+                  )}
                   <Link href={thread(u.id)} className="mt-3 block text-center text-sm font-medium text-indigo-600 hover:text-indigo-500">
                     Ask the poster a question
                   </Link>
@@ -551,17 +715,23 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
                     <MessageSquare className="h-3.5 w-3.5" aria-hidden /> Message {hired.firstName ?? 'attorney'}
                   </Link>
                   {status === 'in_progress' && (
-                    <form action={completeEngagement}>
+                    <form action={completeEngagement} className="space-y-1.5">
                       <input type="hidden" name="projectId" value={p.id} />
                       <SubmitButton
                         variant="secondary"
                         size="sm"
                         className="w-full"
                         pendingText="Closing…"
-                        confirm={type === 'subscription' ? 'End this subscription?' : 'Mark this engagement complete?'}
+                        disabled={Boolean(completeBlocker)}
+                        confirm={
+                          type === 'subscription'
+                            ? `End this subscription?${p.stripeSubscriptionId ? ' Billing stops at the end of the current month.' : ''}`
+                            : `Mark this engagement complete?${funded ? ` ${money(pay?.escrow?.amount)} is released to ${hired.firstName ?? 'the attorney'}.` : ''}`
+                        }
                       >
                         {type === 'subscription' ? 'End subscription' : 'Mark complete'}
                       </SubmitButton>
+                      {completeBlocker && <p className="text-xs text-amber-700">{completeBlocker}</p>}
                     </form>
                   )}
                 </div>
@@ -571,6 +741,8 @@ export default async function OpportunityPage({ params, searchParams }: Props) {
               {!isParticipant && !isOpen && !myProposal && <p className="text-sm text-slate-500">No longer accepting proposals.</p>}
             </div>
           </Card>
+
+          {pay && <PaymentPanel p={p} pay={pay} isOwner={isOwner} attorney={hired} attorneyCanBePaid={hiredCanBePaid} />}
 
           {!isOwner && (
             <Card className="p-5">

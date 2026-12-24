@@ -13,6 +13,10 @@ import {
 } from '@/lib/data';
 import { displayName, timeAgo } from '@/lib/format';
 import { requireUser } from '@/lib/session';
+import { markNotificationsRead } from '@/lib/notify';
+import { listMessageFiles } from '@/lib/files';
+import { uploadLimits } from '@/lib/storage';
+import { FileList } from '@/components/file-list';
 import { Composer } from './composer';
 
 export const metadata: Metadata = { title: 'Messages' };
@@ -32,8 +36,12 @@ export default async function ThreadPage({ params }: { params: Promise<{ project
     canUseThread(p, attorneyId, u.id),
   ]);
   if (!counterpart) notFound();
-  await markThreadRead(p.id, attorneyId, u.id);
+  await Promise.all([
+    markThreadRead(p.id, attorneyId, u.id),
+    markNotificationsRead(u.id, { groupKey: `thread:${p.id}:${attorneyId}` }),
+  ]);
   const [messages, threads] = await Promise.all([getThreadMessages(p.id, attorneyId), listThreads(u.id)]);
+  const files = await listMessageFiles(messages.map((m) => m.id));
   // An attorney with no history on a closed posting has nothing to see here.
   if (!isOwner && !canWrite && messages.length === 0) notFound();
 
@@ -72,14 +80,21 @@ export default async function ThreadPage({ params }: { params: Promise<{ project
               return (
                 <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
                   <div className="max-w-[80%]">
-                    <div
-                      className={cn(
-                        'whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm leading-relaxed',
-                        mine ? 'rounded-br-md bg-indigo-600 text-white' : 'rounded-bl-md border border-slate-200 bg-white text-slate-800',
-                      )}
-                    >
-                      {m.body}
-                    </div>
+                    {m.body && (
+                      <div
+                        className={cn(
+                          'whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm leading-relaxed',
+                          mine ? 'rounded-br-md bg-indigo-600 text-white' : 'rounded-bl-md border border-slate-200 bg-white text-slate-800',
+                        )}
+                      >
+                        {m.body}
+                      </div>
+                    )}
+                    {files.has(m.id) && (
+                      <div className={cn('mt-1.5 w-72 max-w-full', mine && 'ml-auto')}>
+                        <FileList files={files.get(m.id)!} compact />
+                      </div>
+                    )}
                     <div className={cn('mt-1 text-[11px] text-slate-400', mine && 'text-right')}>{timeAgo(m.createdAt)}</div>
                   </div>
                 </div>
@@ -89,7 +104,7 @@ export default async function ThreadPage({ params }: { params: Promise<{ project
         </div>
 
         {canWrite ? (
-          <Composer projectId={p.id} attorneyId={attorneyId} />
+          <Composer projectId={p.id} attorneyId={attorneyId} limits={uploadLimits()} />
         ) : (
           <div className="border-t border-slate-200 bg-white px-5 py-4 text-center text-sm text-slate-500">This conversation is closed.</div>
         )}

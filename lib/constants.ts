@@ -142,4 +142,5 @@ export const STATUS_LABEL: Record<string, string> = {
   withdrawn: 'Withdrawn',
   submitted: 'Submitted',
   approved: 'Approved',
+  paid: 'Paid',
 };

@@ -1,13 +1,17 @@
 'use server';
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { refresh } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { v4 as uuid } from 'uuid';
 import { db } from '@/lib/db';
-import { applications, messages, projects, reviews, timeEntries, user, type Project } from '@/lib/schema';
+import { applications, attachments, messages, notifications, projects, reviews, timeEntries, user, type Project } from '@/lib/schema';
+import { isAdminEmail, paymentsEnabled } from '@/lib/config';
+import { ESCROW_TYPES, getEngagementPayments, releaseEscrow, stopSubscriptionBilling } from '@/lib/payments';
 import { getCurrentUser } from '@/lib/session';
 import { canUseThread, todayISO } from '@/lib/data';
+import { displayName, money, rateLabel } from '@/lib/format';
+import { notify, notifyAdmins } from '@/lib/notify';
 import {
   APPEARANCE_MODES,
   ENGAGEMENT,
@@ -47,6 +51,27 @@ const isTime = (s: string) => /^\d{2}:\d{2}$/.test(s);
 class Invalid extends Error {}
 function check(cond: unknown, message: string): asserts cond {
   if (!cond) throw new Invalid(message);
+}
+
+const engagementHref = (id: string) => `/opportunities/${id}`;
+const threadHref = (projectId: string, attorneyId: string) => `/messages/${projectId}/${attorneyId}`;
+const threadKey = (projectId: string, attorneyId: string) => `thread:${projectId}:${attorneyId}`;
+
+/** Applicants whose pending proposals were just closed out. */
+async function notifyClosedProposals(p: Project, applicantIds: string[], reason: 'filled' | 'cancelled') {
+  await notify(
+    applicantIds.map((userId) => ({
+      userId,
+      type: reason === 'filled' ? ('proposal_closed' as const) : ('posting_cancelled' as const),
+      title: reason === 'filled' ? `“${p.title}” was filled` : `“${p.title}” was cancelled`,
+      body:
+        reason === 'filled'
+          ? 'The poster hired another attorney. Thanks for sending a proposal.'
+          : 'The poster cancelled this posting.',
+      href: '/work?tab=proposals',
+      projectId: p.id,
+    })),
+  );
 }
 
 async function loadProject(id: string): Promise<Project | null> {
@@ -93,6 +118,7 @@ export async function createOpportunity(_prev: ActionState, fd: FormData): Promi
       budgetType: ENGAGEMENT[type].rateType,
       confidentialDetails: str(fd, 'confidentialDetails', 10000) || null,
       notes: str(fd, 'notes', 5000) || null,
+      verifiedOnly: fd.get('verifiedOnly') === 'on',
       status: 'open',
     };
 
@@ -153,14 +179,18 @@ export async function cancelOpportunity(fd: FormData) {
   const u = await me();
   const p = await loadProject(str(fd, 'projectId'));
   if (!p || p.clientId !== u.id || p.status !== 'open') return;
-  await db
+  const cancelled = await db
     .update(projects)
     .set({ status: 'cancelled', updatedAt: new Date() })
-    .where(and(eq(projects.id, p.id), eq(projects.status, 'open')));
-  await db
+    .where(and(eq(projects.id, p.id), eq(projects.status, 'open')))
+    .returning({ id: projects.id });
+  if (!cancelled.length) return;
+  const closed = await db
     .update(applications)
     .set({ status: 'rejected', updatedAt: new Date() })
-    .where(and(eq(applications.projectId, p.id), eq(applications.status, 'pending')));
+    .where(and(eq(applications.projectId, p.id), eq(applications.status, 'pending')))
+    .returning({ userId: applications.freelancerId });
+  await notifyClosedProposals(p, closed.map((c) => c.userId), 'cancelled');
   refresh();
 }
 
@@ -181,6 +211,8 @@ export async function submitProposal(_prev: ActionState, fd: FormData): Promise<
     check(est === null || (Number.isInteger(est) && est > 0 && est <= 2000), 'Estimated hours must be a whole number.');
     check(claim || coverLetter.length >= 20, 'Add a short note (20+ characters) about why you are a good fit.');
     if (claim) check(p.engagementType === 'hearing' && p.instantBook && p.budget, 'This appearance cannot be claimed instantly.');
+    check(!p.verifiedOnly || u.verified === 1, 'This posting is open to bar-verified attorneys only. Verify your bar admission from your profile first.');
+    check(!paymentsEnabled() || u.payoutsEnabled, 'Set up payouts under Payments first, so you can be paid when you’re hired.');
 
     const existing = await db
       .select()
@@ -219,11 +251,33 @@ export async function submitProposal(_prev: ActionState, fd: FormData): Promise<
       .update(projects)
       .set({ applicantCount: sql`coalesce(${projects.applicantCount}, 0) + 1` })
       .where(eq(projects.id, p.id));
+    const who = displayName(u);
     if (claim) {
-      await db
+      const closed = await db
         .update(applications)
         .set({ status: 'rejected', updatedAt: new Date() })
-        .where(and(eq(applications.projectId, p.id), eq(applications.status, 'pending')));
+        .where(and(eq(applications.projectId, p.id), eq(applications.status, 'pending')))
+        .returning({ userId: applications.freelancerId });
+      await notifyClosedProposals(p, closed.map((c) => c.userId), 'filled');
+      await notify({
+        userId: p.clientId,
+        type: 'claimed',
+        title: `${who} claimed your appearance`,
+        body: `${who} will cover “${p.title}” for ${money(p.budget)}. The confidential case details are now visible to them.${
+          paymentsEnabled() ? '\n\nFund the appearance fee from the engagement page so it’s ready to release after the hearing.' : ''
+        }`,
+        href: engagementHref(p.id),
+        projectId: p.id,
+      });
+    } else {
+      await notify({
+        userId: p.clientId,
+        type: 'proposal_received',
+        title: `New proposal from ${who}`,
+        body: `${rateLabel(rate, rateType)} for “${p.title}”.\n\n${coverLetter.slice(0, 400)}`,
+        href: engagementHref(p.id),
+        projectId: p.id,
+      });
     }
   } catch (e) {
     if (e instanceof Invalid) return { error: e.message };
@@ -274,10 +328,20 @@ export async function hireAttorney(fd: FormData) {
     .returning({ id: projects.id });
   if (!won.length) return;
   await db.update(applications).set({ status: 'accepted', updatedAt: new Date() }).where(eq(applications.id, row.a.id));
-  await db
+  const closed = await db
     .update(applications)
     .set({ status: 'rejected', updatedAt: new Date() })
-    .where(and(eq(applications.projectId, row.p.id), eq(applications.status, 'pending')));
+    .where(and(eq(applications.projectId, row.p.id), eq(applications.status, 'pending')))
+    .returning({ userId: applications.freelancerId });
+  await notifyClosedProposals(row.p, closed.map((c) => c.userId), 'filled');
+  await notify({
+    userId: row.a.freelancerId,
+    type: 'hired',
+    title: `You’re hired: ${row.p.title}`,
+    body: `${displayName(u)} hired you at ${rateLabel(row.a.proposedRate ?? row.p.budget, row.a.rateType)}. The confidential case details are now on the engagement page.`,
+    href: engagementHref(row.p.id),
+    projectId: row.p.id,
+  });
   await db.insert(messages).values({
     id: uuid(),
     projectId: row.p.id,
@@ -293,6 +357,14 @@ export async function declineProposal(fd: FormData) {
   const row = await ownedProposal(str(fd, 'applicationId'), u.id);
   if (!row || row.a.status !== 'pending') return;
   await db.update(applications).set({ status: 'rejected', updatedAt: new Date() }).where(eq(applications.id, row.a.id));
+  await notify({
+    userId: row.a.freelancerId,
+    type: 'proposal_closed',
+    title: `Your proposal for “${row.p.title}” was declined`,
+    body: 'The poster went another way. Keep an eye on Find work for similar opportunities.',
+    href: '/work?tab=proposals',
+    projectId: row.p.id,
+  });
   refresh();
 }
 
@@ -300,11 +372,41 @@ export async function declineProposal(fd: FormData) {
 export async function sendMessage(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const u = await me();
   const body = str(fd, 'body', 5000);
-  if (!body) return { error: 'Write a message first.' };
+  const fileIds = [...new Set(fd.getAll('attachmentIds').map(String))].slice(0, 20);
+  if (!body && !fileIds.length) return { error: 'Write a message first.' };
   const p = await loadProject(str(fd, 'projectId'));
   const attorneyId = str(fd, 'attorneyId');
   if (!p || !(await canUseThread(p, attorneyId, u.id))) return { error: 'You cannot message in this thread.' };
-  await db.insert(messages).values({ id: uuid(), projectId: p.id, attorneyId, senderId: u.id, body });
+  const messageId = uuid();
+  await db.insert(messages).values({ id: messageId, projectId: p.id, attorneyId, senderId: u.id, body });
+  const linked = fileIds.length
+    ? await db
+        .update(attachments)
+        .set({ messageId })
+        .where(
+          and(
+            inArray(attachments.id, fileIds),
+            eq(attachments.uploaderId, u.id),
+            eq(attachments.projectId, p.id),
+            eq(attachments.attorneyId, attorneyId),
+            eq(attachments.kind, 'message'),
+            eq(attachments.status, 'ready'),
+            isNull(attachments.messageId),
+          ),
+        )
+        .returning({ name: attachments.name })
+    : [];
+  const names = linked.map((f) => f.name).join(', ');
+  const content = body ? `${body.slice(0, 600)}${names ? `\n\nAttached: ${names}` : ''}` : `Sent ${names}.`;
+  await notify({
+    userId: u.id === p.clientId ? attorneyId : p.clientId,
+    type: 'message',
+    title: `New message from ${displayName(u)}`,
+    body: `About “${p.title}”:\n\n${content}`,
+    href: threadHref(p.id, attorneyId),
+    projectId: p.id,
+    groupKey: threadKey(p.id, attorneyId),
+  });
   refresh();
   return { ok: true };
 }
@@ -333,6 +435,14 @@ export async function submitDelivery(_prev: ActionState, fd: FormData): Promise<
     senderId: u.id,
     body: `${p.engagementType === 'hearing' ? 'Appearance report submitted' : 'Work delivered'}:\n\n${report}`,
   });
+  await notify({
+    userId: p.clientId,
+    type: 'delivered',
+    title: p.engagementType === 'hearing' ? `Appearance report: ${p.title}` : `${displayName(u)} delivered “${p.title}”`,
+    body: `${report.slice(0, 800)}${nextDate ? `\n\nNext date: ${nextDate}` : ''}\n\nReview it and approve, or ask for a revision.`,
+    href: engagementHref(p.id),
+    projectId: p.id,
+  });
   refresh();
   return { ok: true };
 }
@@ -351,6 +461,14 @@ export async function requestRevision(_prev: ActionState, fd: FormData): Promise
     senderId: u.id,
     body: `Revision requested:\n\n${note}`,
   });
+  await notify({
+    userId: p.hiredId,
+    type: 'revision_requested',
+    title: `Revision requested on “${p.title}”`,
+    body: note.slice(0, 800),
+    href: engagementHref(p.id),
+    projectId: p.id,
+  });
   refresh();
   return { ok: true };
 }
@@ -359,10 +477,37 @@ export async function completeEngagement(fd: FormData) {
   const u = await me();
   const p = await loadProject(str(fd, 'projectId'));
   if (!p || p.clientId !== u.id || !['in_progress', 'matched', 'delivered'].includes(p.status ?? '')) return;
-  await db
+  if (paymentsEnabled()) {
+    // The UI explains these; the server just refuses.
+    const pay = await getEngagementPayments(p);
+    if (ESCROW_TYPES.includes(p.engagementType) && !['held', 'releasing', 'released'].includes(pay.escrow?.status ?? '')) return;
+    if (p.engagementType === 'hourly' && pay.unpaidApprovedHours > 0) return;
+  }
+  const done = await db
     .update(projects)
     .set({ status: 'completed', completedAt: new Date(), updatedAt: new Date() })
-    .where(eq(projects.id, p.id));
+    .where(and(eq(projects.id, p.id), eq(projects.status, p.status!)))
+    .returning({ id: projects.id });
+  if (!done.length) return;
+  if (paymentsEnabled()) {
+    try {
+      if (ESCROW_TYPES.includes(p.engagementType)) await releaseEscrow(p.id);
+      if (p.engagementType === 'subscription') await stopSubscriptionBilling(p);
+    } catch (e) {
+      // The escrow stays held and is shown on the page; it can be released again.
+      console.error('payment step after completion failed', p.id, e);
+    }
+  }
+  if (p.hiredId) {
+    await notify({
+      userId: p.hiredId,
+      type: 'completed',
+      title: p.engagementType === 'subscription' ? `“${p.title}” has ended` : `“${p.title}” is complete`,
+      body: `${displayName(u)} marked the engagement complete. Leave a review while it’s fresh.`,
+      href: engagementHref(p.id),
+      projectId: p.id,
+    });
+  }
   refresh();
 }
 
@@ -389,6 +534,15 @@ export async function logTime(_prev: ActionState, fd: FormData): Promise<ActionS
     description,
     status: 'submitted',
   });
+  await notify({
+    userId: p.clientId,
+    type: 'time_logged',
+    title: `${displayName(u)} logged ${Math.round(hours * 100) / 100} h on “${p.title}”`,
+    body: description.slice(0, 300),
+    href: engagementHref(p.id),
+    projectId: p.id,
+    groupKey: `time:${p.id}`,
+  });
   refresh();
   return { ok: true };
 }
@@ -398,7 +552,7 @@ export async function approveTime(fd: FormData) {
   const p = await loadProject(str(fd, 'projectId'));
   if (!p || p.clientId !== u.id) return;
   const entryId = str(fd, 'entryId');
-  await db
+  const approved = await db
     .update(timeEntries)
     .set({ status: 'approved' })
     .where(
@@ -407,7 +561,18 @@ export async function approveTime(fd: FormData) {
         eq(timeEntries.status, 'submitted'),
         ...(entryId ? [eq(timeEntries.id, entryId)] : []),
       ),
-    );
+    )
+    .returning({ hours: timeEntries.hours, attorneyId: timeEntries.attorneyId });
+  if (approved.length && p.hiredId) {
+    const hours = approved.reduce((t, e) => t + Number(e.hours), 0);
+    await notify({
+      userId: p.hiredId,
+      type: 'time_approved',
+      title: `${Math.round(hours * 100) / 100} h approved on “${p.title}”`,
+      href: engagementHref(p.id),
+      projectId: p.id,
+    });
+  }
   refresh();
 }
 
@@ -442,6 +607,14 @@ export async function leaveReview(_prev: ActionState, fd: FormData): Promise<Act
     rating,
     comment: str(fd, 'comment', 3000) || null,
   });
+  await notify({
+    userId: reviewee,
+    type: 'review_received',
+    title: `${displayName(u)} left you a ${rating}-star review`,
+    body: `For “${p.title}”.${str(fd, 'comment', 3000) ? `\n\n“${str(fd, 'comment', 600)}”` : ''}`,
+    href: `/lawyers/${reviewee}`,
+    projectId: p.id,
+  });
   refresh();
   return { ok: true };
 }
@@ -461,6 +634,13 @@ export async function updateProfile(_prev: ActionState, fd: FormData): Promise<A
   const rate = num(fd, 'hourlyRate');
   if (rate !== null && (Number.isNaN(rate) || rate <= 0 || rate > 5000)) return { error: 'Enter a valid hourly rate.' };
   const role = str(fd, 'role') === 'freelance' ? 'freelance' : 'hiring';
+  const barNumber = str(fd, 'barNumber', 40);
+  // Verification vouches for one bar state and number; changing either starts over.
+  const barChanged = (barState || null) !== (u.barState || null) || (barNumber || null) !== (u.barNumber || null);
+  const resetVerification =
+    barChanged && u.verificationStatus !== 'none'
+      ? { verified: 0, verificationStatus: 'none', verificationNote: null, verifiedAt: null, verificationRequestedAt: null }
+      : {};
 
   await db
     .update(user)
@@ -474,7 +654,7 @@ export async function updateProfile(_prev: ActionState, fd: FormData): Promise<A
       city: str(fd, 'city', 120) || null,
       phone: str(fd, 'phone', 40) || null,
       barState: barState || null,
-      barNumber: str(fd, 'barNumber', 40) || null,
+      barNumber: barNumber || null,
       barAdmissions: listOf('barAdmissions', STATE_CODES),
       practiceAreas: listOf('practiceAreas', new Set(PRACTICE_AREAS)),
       yearsExperience: years === null ? null : Math.round(years),
@@ -484,9 +664,95 @@ export async function updateProfile(_prev: ActionState, fd: FormData): Promise<A
       coversHearings: fd.get('coversHearings') === 'on',
       hearingStates: listOf('hearingStates', STATE_CODES),
       onboardingComplete: 1,
+      emailNotifications: fd.get('emailNotifications') === 'on',
+      ...resetVerification,
       updatedAt: new Date(),
     })
     .where(eq(user.id, u.id));
   refresh();
-  return { ok: true, message: 'Profile saved.' };
+  return {
+    ok: true,
+    message:
+      'verificationStatus' in resetVerification
+        ? 'Profile saved. Your bar details changed, so submit them for verification again.'
+        : 'Profile saved.',
+  };
+}
+
+// ─── bar verification ────────────────────────────────────────────────────────
+export async function requestVerification(): Promise<ActionState> {
+  const u = await me();
+  if (u.verificationStatus === 'verified' || u.verificationStatus === 'pending') return { ok: true };
+  if (!u.barState || !u.barNumber) return { error: 'Add your bar state and bar number to your profile, then save it.' };
+  if (!u.firstName || !u.lastName) return { error: 'Add your full name as it appears on your bar record.' };
+  await db
+    .update(user)
+    .set({ verificationStatus: 'pending', verificationNote: null, verificationRequestedAt: new Date(), updatedAt: new Date() })
+    .where(eq(user.id, u.id));
+  await notifyAdmins({
+    type: 'verification_requested',
+    title: `Verify ${displayName(u)} (${u.barState} #${u.barNumber})`,
+    body: `${displayName(u)} asked for bar verification.`,
+    href: '/admin',
+  });
+  refresh();
+  return { ok: true, message: 'Submitted. We’ll check your bar record and let you know.' };
+}
+
+export async function reviewVerification(fd: FormData) {
+  const admin = await me();
+  if (!isAdminEmail(admin.email)) return;
+  const id = str(fd, 'userId');
+  const approve = str(fd, 'decision') === 'approve';
+  const note = str(fd, 'note', 500);
+  const [target] = await db.select().from(user).where(eq(user.id, id));
+  if (!target || target.verificationStatus !== 'pending') return;
+  await db
+    .update(user)
+    .set(
+      approve
+        ? { verified: 1, verificationStatus: 'verified', verifiedAt: new Date(), verificationNote: null, updatedAt: new Date() }
+        : { verified: 0, verificationStatus: 'rejected', verificationNote: note || null, updatedAt: new Date() },
+    )
+    .where(and(eq(user.id, id), eq(user.verificationStatus, 'pending')));
+  await notify({
+    userId: id,
+    type: approve ? 'verification_approved' : 'verification_rejected',
+    title: approve ? 'Your bar admission is verified' : 'We could not verify your bar admission',
+    body: approve
+      ? 'Your profile and proposals now show the Bar verified badge, and you can apply to verified-only postings.'
+      : `${note || 'The details did not match a bar record.'}\n\nUpdate your bar state or number in your profile and submit again.`,
+    href: '/profile#verification',
+  });
+  refresh();
+}
+
+// ─── notifications ───────────────────────────────────────────────────────────
+export async function openNotification(fd: FormData) {
+  const u = await me();
+  const [n] = await db
+    .update(notifications)
+    .set({ readAt: new Date() })
+    .where(and(eq(notifications.id, str(fd, 'id')), eq(notifications.userId, u.id)))
+    .returning({ href: notifications.href });
+  // Only follow in-app paths.
+  redirect(n && n.href.startsWith('/') && !n.href.startsWith('//') ? n.href : '/notifications');
+}
+
+export async function markAllNotificationsRead() {
+  const u = await me();
+  await db
+    .update(notifications)
+    .set({ readAt: new Date() })
+    .where(and(eq(notifications.userId, u.id), isNull(notifications.readAt)));
+  refresh();
+}
+
+/** Retries an escrow release that failed or was waiting on the attorney's payouts. */
+export async function retryRelease(fd: FormData) {
+  const u = await me();
+  const p = await loadProject(str(fd, 'projectId'));
+  if (!p || p.clientId !== u.id || p.status !== 'completed' || !paymentsEnabled()) return;
+  await releaseEscrow(p.id).catch((e) => console.error('retry release failed', p.id, e));
+  refresh();
 }

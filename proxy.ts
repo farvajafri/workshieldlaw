@@ -21,5 +21,8 @@ export const config = {
     '/messages/:path*',
     '/lawyers/:path*',
     '/profile/:path*',
+    '/notifications/:path*',
+    '/payments/:path*',
+    '/admin/:path*',
   ],
 };

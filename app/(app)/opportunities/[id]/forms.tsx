@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Star, Zap } from 'lucide-react';
+import { Lock, Star, Zap } from 'lucide-react';
 import {
   leaveReview,
   logTime,
@@ -9,6 +9,7 @@ import {
   submitDelivery,
   submitProposal,
 } from '@/app/actions';
+import { fundEngagement, payApprovedTime, startMonthlyBilling } from '@/app/payment-actions';
 import { Alert, FormMessage, SubmitButton, useFormAction } from '@/components/forms';
 import { btn, cn } from '@/components/ui';
 import { money } from '@/lib/format';
@@ -254,6 +255,22 @@ export function ReviewForm({ projectId, revieweeName }: { projectId: string; rev
         <textarea id="comment" name="comment" rows={3} className="input" placeholder="Responsiveness, quality, reliability…" />
       </div>
       <SubmitButton disabled={!rating} pending={pending} pendingText="Posting…">Post review</SubmitButton>
+    </form>
+  );
+}
+
+const PAY_ACTIONS = { fund: fundEngagement, time: payApprovedTime, subscription: startMonthlyBilling };
+
+/** Sends the poster to Stripe Checkout. */
+export function PayButton({ projectId, kind, children }: { projectId: string; kind: keyof typeof PAY_ACTIONS; children: React.ReactNode }) {
+  const { state, pending, onSubmit } = useFormAction(PAY_ACTIONS[kind]);
+  return (
+    <form onSubmit={onSubmit} className="space-y-2">
+      <input type="hidden" name="projectId" value={projectId} />
+      <SubmitButton pending={pending} pendingText="Opening checkout…" className="w-full">
+        <Lock className="h-3.5 w-3.5" aria-hidden /> {children}
+      </SubmitButton>
+      {state?.error && <FormMessage state={state} />}
     </form>
   );
 }

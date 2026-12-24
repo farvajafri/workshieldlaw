@@ -6,7 +6,11 @@ import {
   boolean,
   numeric,
   index,
+  uniqueIndex,
+  customType,
 } from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
 
 // ─── Better Auth tables (lb_ prefixed) ───────────────────────────────────────
 export const user = pgTable('lb_user', {
@@ -35,8 +39,18 @@ export const user = pgTable('lb_user', {
   hourlyRate: numeric('hourly_rate', { precision: 10, scale: 2 }),
   coversHearings: boolean('covers_hearings').default(false),
   hearingStates: text('hearing_states'), // JSON array of state codes covered for appearances
-  verified: integer('verified').default(0), // 0 = pending, 1 = verified
+  verified: integer('verified').default(0), // 1 = bar admission verified by an admin (drives the badge)
+  // Bar verification workflow: none | pending | verified | rejected
+  verificationStatus: text('verification_status').default('none'),
+  verificationNote: text('verification_note'), // reason shown to the attorney when rejected
+  verificationRequestedAt: timestamp('verification_requested_at'),
+  verifiedAt: timestamp('verified_at'),
   onboardingComplete: integer('onboarding_complete').default(0),
+  emailNotifications: boolean('email_notifications').default(true),
+  // Stripe: connected account for payouts (attorneys), customer for paying (posters)
+  stripeAccountId: text('stripe_account_id'),
+  payoutsEnabled: boolean('payouts_enabled').default(false),
+  stripeCustomerId: text('stripe_customer_id'),
 });
 
 export const session = pgTable('lb_session', {
@@ -113,6 +127,7 @@ export const projects = pgTable(
     appearanceMode: text('appearance_mode'), // in_person | video | phone
     courtName: text('court_name'),
     instantBook: boolean('instant_book').default(false), // first qualified attorney to claim it is hired
+    verifiedOnly: boolean('verified_only').default(false), // only bar-verified attorneys may apply
     confidentialDetails: text('confidential_details'), // only the poster and the hired attorney see this
     // Lifecycle. status: open | in_progress | delivered | completed | cancelled
     status: text('status').default('open'),
@@ -126,6 +141,7 @@ export const projects = pgTable(
     nextDate: text('next_date'), // next hearing date reported after an appearance
     deliveredAt: timestamp('delivered_at'),
     completedAt: timestamp('completed_at'),
+    stripeSubscriptionId: text('stripe_subscription_id'), // monthly billing for subscriptions
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
@@ -194,7 +210,8 @@ export const timeEntries = pgTable(
     workDate: text('work_date').notNull(), // YYYY-MM-DD
     hours: numeric('hours', { precision: 6, scale: 2 }).notNull(),
     description: text('description').notNull(),
-    status: text('status').default('submitted'), // submitted | approved | disputed
+    status: text('status').default('submitted'), // submitted | approved | paid | disputed
+    paymentId: text('payment_id'), // set while a payment for this entry is in checkout, and once paid
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
   (t) => [index('lb_time_entries_project_idx').on(t.projectId)],
@@ -214,9 +231,108 @@ export const reviews = pgTable(
   (t) => [index('lb_reviews_reviewee_idx').on(t.revieweeId)],
 );
 
+// In-app notifications. Each row also tracks its email copy, so an email that
+// fails or is cut off is retried by the cron route instead of being lost.
+export const notifications = pgTable(
+  'lb_notifications',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    title: text('title').notNull(),
+    body: text('body'),
+    href: text('href').notNull(),
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'cascade' }),
+    // Groups repeats: one unread notification per message thread, one reminder per hearing.
+    groupKey: text('group_key'),
+    readAt: timestamp('read_at'),
+    // pending | sending | sent | failed | skipped
+    emailStatus: text('email_status').notNull().default('skipped'),
+    emailAttempts: integer('email_attempts').notNull().default(0),
+    emailedAt: timestamp('emailed_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('lb_notifications_user_idx').on(t.userId, t.createdAt),
+    index('lb_notifications_email_idx').on(t.emailStatus),
+    index('lb_notifications_group_idx').on(t.userId, t.groupKey),
+  ],
+);
+
+// Files. scope: public (anyone who can see the posting) | private (poster + hired
+// attorney) | thread (poster + the thread's attorney). Bytes live in S3-compatible
+// storage when it is configured, otherwise in lb_file_blobs.
+export const attachments = pgTable(
+  'lb_attachments',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    uploaderId: text('uploader_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull(), // posting | delivery | message
+    scope: text('scope').notNull(),
+    attorneyId: text('attorney_id').references(() => user.id, { onDelete: 'cascade' }), // thread scope
+    messageId: text('message_id').references(() => messages.id, { onDelete: 'set null' }),
+    name: text('name').notNull(),
+    size: integer('size').notNull(),
+    contentType: text('content_type').notNull(),
+    storage: text('storage').notNull(), // s3 | db
+    storageKey: text('storage_key').notNull(),
+    status: text('status').notNull().default('pending'), // pending | ready
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (t) => [index('lb_attachments_project_idx').on(t.projectId), index('lb_attachments_message_idx').on(t.messageId)],
+);
+
+export const fileBlobs = pgTable('lb_file_blobs', {
+  attachmentId: text('attachment_id')
+    .primaryKey()
+    .references(() => attachments.id, { onDelete: 'cascade' }),
+  data: bytea('data').notNull(),
+});
+
+// Money movements through Stripe. Amounts are dollars; amount is what the
+// attorney receives, fee is the service fee charged to the poster on top.
+//   escrow:       flat fee and hearing engagements. Paid into LexBridge at hire,
+//                 transferred to the attorney when the poster marks it complete.
+//   hourly:       approved time, paid straight through to the attorney.
+//   subscription: one row per paid monthly invoice.
+export const payments = pgTable(
+  'lb_payments',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+    payerId: text('payer_id').notNull().references(() => user.id),
+    payeeId: text('payee_id').notNull().references(() => user.id),
+    kind: text('kind').notNull(), // escrow | hourly | subscription
+    amount: numeric('amount', { precision: 10, scale: 2 }).notNull(),
+    fee: numeric('fee', { precision: 10, scale: 2 }).notNull().default('0'),
+    // pending (checkout open) | held (escrow funded) | releasing | released | paid | refunded | expired | failed
+    status: text('status').notNull().default('pending'),
+    checkoutSessionId: text('checkout_session_id'),
+    checkoutUrl: text('checkout_url'),
+    paymentIntentId: text('payment_intent_id'),
+    chargeId: text('charge_id'),
+    transferId: text('transfer_id'),
+    invoiceId: text('invoice_id'),
+    description: text('description'),
+    paidAt: timestamp('paid_at'),
+    releasedAt: timestamp('released_at'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    index('lb_payments_project_idx').on(t.projectId),
+    index('lb_payments_session_idx').on(t.checkoutSessionId),
+    uniqueIndex('lb_payments_invoice_idx').on(t.invoiceId),
+  ],
+);
+
 export type User = typeof user.$inferSelect;
 export type Project = typeof projects.$inferSelect;
 export type Application = typeof applications.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type TimeEntry = typeof timeEntries.$inferSelect;
 export type Review = typeof reviews.$inferSelect;
+export type Notification = typeof notifications.$inferSelect;
+export type Attachment = typeof attachments.$inferSelect;
+export type Payment = typeof payments.$inferSelect;

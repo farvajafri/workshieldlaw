@@ -24,6 +24,8 @@ type Initial = {
   coversHearings: boolean;
   hearingStates: string[];
   role: 'hiring' | 'freelance';
+  emailNotifications: boolean;
+  emailEnabled: boolean;
 };
 
 function Section({ title, sub, children }: { title: string; sub?: string; children: React.ReactNode }) {
@@ -159,6 +161,26 @@ export function ProfileForm({ initial }: { initial: Initial }) {
           <ChipGroup name="hearingStates" label="States where you can appear" options={stateCodes} selected={initial.hearingStates} />
         </div>
       </Section>
+
+      <div id="notifications" className="scroll-mt-6">
+        <Section title="Notifications" sub="Everything also appears under Notifications in the sidebar.">
+          <label className="flex items-start gap-3 sm:col-span-2">
+            <input
+              type="checkbox"
+              name="emailNotifications"
+              defaultChecked={initial.emailNotifications}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            <span>
+              <span className="block text-sm font-medium text-slate-800">Email me about activity on my work</span>
+              <span className="block text-xs text-slate-500">
+                New proposals, hires, messages, deliveries, payments and hearing reminders. Routine updates like logged time stay in the app.
+                {!initial.emailEnabled && ' Email delivery isn’t switched on for this site yet.'}
+              </span>
+            </span>
+          </label>
+        </Section>
+      </div>
 
       <div className="sticky bottom-0 -mx-1 flex items-center justify-end gap-3 border-t border-slate-200 bg-slate-50/95 px-1 py-4 backdrop-blur">
         <div className="flex-1"><FormMessage state={state} /></div>

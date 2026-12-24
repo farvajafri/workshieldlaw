@@ -2,6 +2,9 @@ import Link from 'next/link';
 import {
   ArrowRight,
   BadgeCheck,
+  Bell,
+  Landmark,
+  Paperclip,
   CalendarDays,
   Check,
   ClipboardList,
@@ -20,6 +23,7 @@ import {
 import { Logo, TYPE_STYLE, btn, cn } from '@/components/ui';
 import { ENGAGEMENT, PRACTICE_AREAS, type EngagementType } from '@/lib/constants';
 import { getSession } from '@/lib/session';
+import { paymentsEnabled } from '@/lib/config';
 
 const TYPE_POINTS: Record<EngagementType, string[]> = {
   hearing: ['In person, video or telephonic', 'Instant book: first qualified attorney is hired', 'Appearance report and next date, in writing'],
@@ -91,6 +95,7 @@ function HeroMock() {
 export default async function LandingPage() {
   const session = await getSession();
   const signedIn = Boolean(session);
+  const payments = paymentsEnabled();
 
   return (
     <div className="bg-white">
@@ -304,6 +309,11 @@ export default async function LandingPage() {
               { icon: BadgeCheck, title: 'Matched by licensure', body: 'Work is surfaced by bar admissions, hearing states and practice areas.' },
               { icon: Star, title: 'Two-way reviews', body: 'Both sides review each other, so reliable attorneys and good clients get noticed.' },
               { icon: ShieldCheck, title: 'Confidential by default', body: 'Posts are anonymized for browsing. Sensitive details go only to the attorney you hire.' },
+              { icon: BadgeCheck, title: 'Bar-verified attorneys', body: 'Attorneys can have their bar admission checked, and you can open a posting to verified attorneys only.' },
+              { icon: Paperclip, title: 'Documents in one place', body: 'Share notices and briefs with applicants, or only with the attorney you hire. Work product comes back the same way.' },
+              payments
+                ? { icon: Landmark, title: 'Payment held until it’s done', body: 'Fund flat-fee work and appearances at hire. It’s released to the attorney when you mark it complete.' }
+                : { icon: Bell, title: 'Never miss a reply', body: 'Proposals, messages, deliveries and hearing reminders by email and in the app.' },
             ].map((f) => (
               <div key={f.title} className="bg-slate-950 p-8">
                 <f.icon className="h-6 w-6 text-indigo-400" aria-hidden />
@@ -350,6 +360,14 @@ export default async function LandingPage() {
               ['Can I both hire and take work?', 'Yes. Every account can post and apply. Your dashboard has a Hiring view and a Working view.'],
               ['How is client information protected?', 'Public listings carry only what an attorney needs to decide. Anything you put in the confidential section is shown only to the attorney you hire.'],
               ['How does instant book work?', 'For hearings, you set the fee. The first attorney who claims it, confirming licensure, no conflicts and availability, is hired immediately and the case details unlock.'],
+              ...(payments
+                ? [
+                    [
+                      'How does payment work?',
+                      'Through Stripe. Flat-fee work and appearances are funded when you hire, held by LexBridge, and released to the attorney when you mark the work complete. Approved hourly time is paid as you go, and subscriptions bill monthly.',
+                    ],
+                  ]
+                : []),
               ['What about professional responsibility rules?', 'Each attorney is responsible for licensure, conflicts, supervision, client consent and any fee-division rules in their jurisdiction. LexBridge is not a law firm and does not give legal advice.'],
             ].map(([q, a]) => (
               <details key={q} className="group px-6 py-5">

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { CalendarDays, Clock, Landmark, MapPin, Phone, Repeat, Users, Video, Zap } from 'lucide-react';
+import { BadgeCheck, CalendarDays, Clock, Landmark, MapPin, Phone, Repeat, Users, Video, Zap } from 'lucide-react';
 import type { Project } from '@/lib/schema';
 import type { Person } from '@/lib/data';
 import {
@@ -137,6 +137,11 @@ export function OpportunityCard({
                 {p.instantBook && t === 'hearing' && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2 py-0.5 text-xs font-semibold text-white">
                     <Zap className="h-3 w-3 fill-current" aria-hidden /> Instant book
+                  </span>
+                )}
+                {p.verifiedOnly && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                    <BadgeCheck className="h-3 w-3" aria-hidden /> Verified only
                   </span>
                 )}
                 {myStatus && myStatus !== 'withdrawn' && <StatusBadge status={myStatus} label={myStatus === 'pending' ? 'Proposal sent' : undefined} />}

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { ArrowLeft, ArrowRight, Check, Lock, Zap } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BadgeCheck, Check, Lock, Zap } from 'lucide-react';
 import { createOpportunity } from '@/app/actions';
 import { FormMessage, SubmitButton, useFormAction } from '@/components/forms';
 import { TYPE_STYLE, btn, cn } from '@/components/ui';
@@ -350,6 +350,17 @@ export function PostWizard({ initialType, defaultState }: { initialType: Engagem
                 <Field label="Requirements" htmlFor="notes" optional className="sm:col-span-2" hint="Years of experience, tools, turnaround or communication expectations.">
                   <textarea id="notes" name="notes" rows={3} className="input" />
                 </Field>
+                <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 p-4 sm:col-span-2">
+                  <input type="checkbox" name="verifiedOnly" className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600" />
+                  <span>
+                    <span className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                      <BadgeCheck className="h-4 w-4 text-indigo-600" aria-hidden /> Bar-verified attorneys only
+                    </span>
+                    <span className="mt-0.5 block text-sm text-slate-600">
+                      Only attorneys whose bar admission LexBridge has checked can apply{isHearing ? ' or claim it' : ''}. Fewer applicants, more assurance.
+                    </span>
+                  </span>
+                </label>
               </div>
             </div>
           </fieldset>
@@ -410,6 +421,7 @@ export function PostWizard({ initialType, defaultState }: { initialType: Engagem
                   <Summary label="Description" wide>
                     <span className="whitespace-pre-wrap font-normal text-slate-700">{summary.description}</span>
                   </Summary>
+                  <Summary label="Who can apply">{summary.verifiedOnly ? 'Bar-verified attorneys only' : 'Any attorney'}</Summary>
                   {summary.confidentialDetails && (
                     <Summary label="Confidential (revealed on hire)" wide>
                       <span className="whitespace-pre-wrap font-normal text-slate-700">{summary.confidentialDetails}</span>

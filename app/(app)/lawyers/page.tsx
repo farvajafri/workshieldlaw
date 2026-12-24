@@ -15,15 +15,16 @@ export default async function LawyersPage({ searchParams }: { searchParams: Prom
   const state = US_STATES.some(([c]) => c === sp.state) ? sp.state : undefined;
   const area = (PRACTICE_AREAS as readonly string[]).includes(sp.area ?? '') ? sp.area : undefined;
   const hearings = sp.hearings === '1';
+  const verified = sp.verified === '1';
   const q = sp.q?.trim().slice(0, 100) || undefined;
-  const lawyers = await listLawyers({ state, area, hearings, q });
+  const lawyers = await listLawyers({ state, area, hearings, verified, q });
   const reps = await getReputation(lawyers.map((l) => l.id));
-  const filtered = Boolean(state || area || hearings || q);
+  const filtered = Boolean(state || area || hearings || verified || q);
 
   return (
     <>
       <PageHeader title="Find attorneys" subtitle="Licensed attorneys available for coverage, projects and ongoing work." />
-      <form method="get" className="mb-5 grid gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xs sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_160px_200px_auto_auto] lg:items-center">
+      <form method="get" className="mb-5 grid gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xs sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_160px_200px_auto_auto_auto] lg:items-center">
         <label className="relative sm:col-span-2 lg:col-span-1">
           <span className="sr-only">Search</span>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden />
@@ -44,6 +45,10 @@ export default async function LawyersPage({ searchParams }: { searchParams: Prom
         <label className="flex items-center gap-2 px-2 text-sm text-slate-700">
           <input type="checkbox" name="hearings" value="1" defaultChecked={hearings} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
           Covers hearings
+        </label>
+        <label className="flex items-center gap-2 px-2 text-sm text-slate-700">
+          <input type="checkbox" name="verified" value="1" defaultChecked={verified} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+          Bar verified
         </label>
         <button type="submit" className={btn('dark')}>Search</button>
       </form>

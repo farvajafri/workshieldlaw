@@ -98,6 +98,7 @@ const STATUS_STYLE: Record<string, string> = {
   withdrawn: 'bg-slate-50 text-slate-500 ring-slate-400/20',
   submitted: 'bg-yellow-50 text-yellow-800 ring-yellow-600/20',
   approved: 'bg-green-50 text-green-700 ring-green-600/20',
+  paid: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
 };
 
 export function StatusBadge({ status, label }: { status: string | null; label?: string }) {
@@ -177,8 +178,12 @@ export function Stars({ rating, count, size = 'sm' }: { rating: number | null; c
 }
 
 // ─── layout pieces ───────────────────────────────────────────────────────────
-export function Card({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn('rounded-xl border border-slate-200 bg-white shadow-xs', className)}>{children}</div>;
+export function Card({ children, className, id }: { children: React.ReactNode; className?: string; id?: string }) {
+  return (
+    <div id={id} className={cn('rounded-xl border border-slate-200 bg-white shadow-xs', id && 'scroll-mt-6', className)}>
+      {children}
+    </div>
+  );
 }
 
 export function CardHeader({ title, action, sub }: { title: React.ReactNode; action?: React.ReactNode; sub?: React.ReactNode }) {

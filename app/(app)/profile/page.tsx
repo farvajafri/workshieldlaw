@@ -2,7 +2,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Alert } from '@/components/forms';
 import { PageHeader, btn } from '@/components/ui';
-import { parseList } from '@/lib/format';
+import { formatDay, parseList } from '@/lib/format';
+import { todayISO } from '@/lib/data';
+import { emailEnabled } from '@/lib/config';
+import { VerificationCard, type VerificationStatus } from './verification-card';
 import { requireUser } from '@/lib/session';
 import { ProfileForm } from './profile-form';
 
@@ -24,6 +27,13 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           your dashboard.
         </Alert>
       )}
+      <VerificationCard
+        status={(u.verificationStatus as VerificationStatus) ?? 'none'}
+        barState={u.barState}
+        barNumber={u.barNumber}
+        note={u.verificationNote}
+        verifiedAt={u.verifiedAt ? formatDay(todayISO(u.verifiedAt), 'long') : null}
+      />
       <ProfileForm
         initial={{
           firstName: u.firstName ?? '',
@@ -43,6 +53,8 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           coversHearings: Boolean(u.coversHearings),
           hearingStates: parseList(u.hearingStates),
           role: u.role === 'freelance' ? 'freelance' : 'hiring',
+          emailNotifications: u.emailNotifications !== false,
+          emailEnabled: emailEnabled(),
         }}
       />
     </div>

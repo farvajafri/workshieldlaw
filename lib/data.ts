@@ -282,7 +282,7 @@ export async function listThreads(me: string): Promise<ThreadSummary[]> {
         engagementType: r.engagementType,
         counterpartId: r.clientId === me ? r.m.attorneyId : r.clientId,
         counterpart: null,
-        lastBody: r.m.body,
+        lastBody: r.m.body || 'Sent a file',
         lastAt: r.m.createdAt,
         lastFromMe: r.m.senderId === me,
         unread: 0,
@@ -384,7 +384,7 @@ export async function listProjectReviews(projectId: string) {
 }
 
 // ─── attorney directory ──────────────────────────────────────────────────────
-export type LawyerFilters = { state?: string; area?: string; hearings?: boolean; q?: string };
+export type LawyerFilters = { state?: string; area?: string; hearings?: boolean; verified?: boolean; q?: string };
 
 export async function listLawyers(f: LawyerFilters = {}) {
   const conds: SQL[] = [or(eq(user.role, 'freelance'), eq(user.coversHearings, true))!];
@@ -396,6 +396,7 @@ export async function listLawyers(f: LawyerFilters = {}) {
   }
   if (f.area) conds.push(ilike(user.practiceAreas, `%"${escapeLike(f.area)}"%`));
   if (f.hearings) conds.push(eq(user.coversHearings, true));
+  if (f.verified) conds.push(eq(user.verified, 1));
   if (f.q) {
     const like = `%${escapeLike(f.q)}%`;
     conds.push(
@@ -420,4 +421,37 @@ export async function listLawyers(f: LawyerFilters = {}) {
 export async function getLawyer(id: string) {
   const [row] = await db.select().from(user).where(eq(user.id, id));
   return row ?? null;
+}
+
+// ─── bar verification (admin) ────────────────────────────────────────────────
+export async function listVerificationQueue() {
+  const cols = {
+    id: user.id,
+    name: user.name,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    email: user.email,
+    firmName: user.firmName,
+    headline: user.headline,
+    city: user.city,
+    image: user.image,
+    barState: user.barState,
+    barNumber: user.barNumber,
+    barAdmissions: user.barAdmissions,
+    verificationStatus: user.verificationStatus,
+    verificationNote: user.verificationNote,
+    verificationRequestedAt: user.verificationRequestedAt,
+    verifiedAt: user.verifiedAt,
+    createdAt: user.createdAt,
+  };
+  const [pending, decided] = await Promise.all([
+    db.select(cols).from(user).where(eq(user.verificationStatus, 'pending')).orderBy(asc(user.verificationRequestedAt)),
+    db
+      .select(cols)
+      .from(user)
+      .where(inArray(user.verificationStatus, ['verified', 'rejected']))
+      .orderBy(desc(user.updatedAt))
+      .limit(25),
+  ]);
+  return { pending, decided };
 }

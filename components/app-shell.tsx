@@ -4,7 +4,10 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  Bell,
   Briefcase,
+  CreditCard,
+  ShieldCheck,
   ClipboardList,
   LayoutDashboard,
   LogOut,
@@ -57,13 +60,19 @@ const NAV = [
   {
     section: null,
     items: [
-      { href: '/messages', label: 'Messages', icon: MessageSquare, badge: 'unread' as const },
+      { href: '/messages', label: 'Messages', icon: MessageSquare, badge: 'messages' as const },
+      { href: '/notifications', label: 'Notifications', icon: Bell, badge: 'notifications' as const },
+      { href: '/payments', label: 'Payments', icon: CreditCard, only: 'payments' as const },
       { href: '/profile', label: 'Profile', icon: UserRound },
+      { href: '/admin', label: 'Admin', icon: ShieldCheck, only: 'admin' as const },
     ],
   },
 ];
 
-function NavLinks({ unread, onNavigate }: { unread: number; onNavigate?: () => void }) {
+export type ShellCounts = { messages: number; notifications: number };
+export type ShellFlags = { admin: boolean; payments: boolean };
+
+function NavLinks({ counts, flags, onNavigate }: { counts: ShellCounts; flags: ShellFlags; onNavigate?: () => void }) {
   const pathname = usePathname();
   const { override } = useContext(ActiveNavContext);
   const isActive = (href: string) => {
@@ -81,7 +90,9 @@ function NavLinks({ unread, onNavigate }: { unread: number; onNavigate?: () => v
           )}
           <ul className="space-y-0.5">
             {group.items.map((item) => {
+              if ('only' in item && item.only && !flags[item.only]) return null;
               const active = isActive(item.href);
+              const badge = 'badge' in item && item.badge ? counts[item.badge] : 0;
               return (
                 <li key={item.href}>
                   <Link
@@ -95,8 +106,10 @@ function NavLinks({ unread, onNavigate }: { unread: number; onNavigate?: () => v
                   >
                     <item.icon className={cn('h-4 w-4', active ? 'text-indigo-600' : 'text-slate-400 group-hover:text-slate-600')} aria-hidden />
                     <span className="flex-1">{item.label}</span>
-                    {'badge' in item && unread > 0 && (
-                      <span className="rounded-full bg-indigo-600 px-1.5 py-px text-[11px] font-semibold text-white tabular-nums">{unread}</span>
+                    {badge > 0 && (
+                      <span className="rounded-full bg-indigo-600 px-1.5 py-px text-[11px] font-semibold text-white tabular-nums">
+                        {badge > 99 ? '99+' : badge}
+                      </span>
                     )}
                   </Link>
                 </li>
@@ -135,9 +148,51 @@ function UserBlock({ user }: { user: ShellUser }) {
   );
 }
 
-export function AppShell({ user, unread, children }: { user: ShellUser; unread: number; children: React.ReactNode }) {
+// The layout renders once and is kept across navigations, so badge counts are
+// refreshed from the server after each navigation, on focus, and every minute.
+function useLiveCounts(initial: ShellCounts) {
+  const pathname = usePathname();
+  const [counts, setCounts] = useState(initial);
+  const [prevInitial, setPrevInitial] = useState(initial);
+  if (initial.messages !== prevInitial.messages || initial.notifications !== prevInitial.notifications) {
+    setPrevInitial(initial);
+    setCounts(initial);
+  }
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      fetch('/api/me/counts', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((c: ShellCounts | null) => {
+          if (alive && c) setCounts({ messages: c.messages, notifications: c.notifications });
+        })
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 60_000);
+    window.addEventListener('focus', load);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', load);
+    };
+  }, [pathname]);
+  return counts;
+}
+
+export function AppShell({
+  user,
+  counts: initialCounts,
+  flags,
+  children,
+}: {
+  user: ShellUser;
+  counts: ShellCounts;
+  flags: ShellFlags;
+  children: React.ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [override, setOverride] = useState<string | null>(null);
+  const counts = useLiveCounts(initialCounts);
   const nav = useMemo(() => ({ override, set: setOverride }), [override]);
   const sidebar = (close?: () => void) => (
     <div className="flex h-full flex-col gap-6 px-3 py-5">
@@ -147,7 +202,7 @@ export function AppShell({ user, unread, children }: { user: ShellUser; unread: 
       <Link href="/post" onClick={close} className={btn('primary', 'md', 'w-full')}>
         <Plus className="h-4 w-4" aria-hidden /> Post work
       </Link>
-      <NavLinks unread={unread} onNavigate={close} />
+      <NavLinks counts={counts} flags={flags} onNavigate={close} />
       <UserBlock user={user} />
     </div>
   );
@@ -162,6 +217,14 @@ export function AppShell({ user, unread, children }: { user: ShellUser; unread: 
           <Logo />
         </Link>
         <div className="flex items-center gap-2">
+          <Link
+            href="/notifications"
+            aria-label={counts.notifications ? `Notifications (${counts.notifications} unread)` : 'Notifications'}
+            className="relative rounded-md p-2 text-slate-600 hover:bg-slate-100"
+          >
+            <Bell className="h-5 w-5" aria-hidden />
+            {counts.notifications > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-indigo-600" />}
+          </Link>
           <Link href="/post" className={btn('primary', 'sm')}>
             <Plus className="h-3.5 w-3.5" aria-hidden /> Post
           </Link>
