@@ -151,12 +151,17 @@ export function PaymentPanel({
       </div>
     );
   } else if (p.engagementType === 'subscription') {
-    const total = pay.subscription.reduce((t, x) => t + Number(x.amount), 0);
+    const sent = pay.subscription.filter((x) => x.status === 'paid');
+    const waiting = pay.subscription.filter((x) => x.status === 'held' || x.status === 'releasing');
+    const total = sent.reduce((t, x) => t + Number(x.amount), 0);
     body = p.stripeSubscriptionId ? (
       <State icon={Repeat} tone="text-emerald-600" title={completed ? 'Billing ended' : 'Monthly billing is on'}>
-        {pay.subscription.length} payment{pay.subscription.length === 1 ? '' : 's'} · {money(total, { cents: true })}{' '}
-        {isOwner ? `paid to ${first}` : 'paid to you'}
+        {sent.length} payment{sent.length === 1 ? '' : 's'} · {money(total, { cents: true })} {isOwner ? `paid to ${first}` : 'paid to you'}
         {completed ? '.' : '. Charged automatically each month.'}
+        {waiting.length > 0 &&
+          (isOwner
+            ? ` ${waiting.length} month${waiting.length === 1 ? '' : 's'} waiting on ${first}’s payout setup.`
+            : ` ${money(waiting.reduce((t, x) => t + Number(x.amount), 0), { cents: true })} is waiting for you to finish payout setup.`)}
       </State>
     ) : isOwner && !completed ? (
       attorneyCanBePaid ? (

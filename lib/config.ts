@@ -15,10 +15,17 @@ export const emailEnabled = () => Boolean(process.env.RESEND_API_KEY && process.
 
 export const paymentsEnabled = () => Boolean(process.env.STRIPE_SECRET_KEY);
 
-/** Service fee charged to the hiring attorney on top of the attorney's rate, in percent. */
+export const DEFAULT_FEE_PERCENT = 10;
+
+/**
+ * Service fee charged to the hiring attorney on top of the attorney's rate, in
+ * percent. 10% unless PLATFORM_FEE_PERCENT says otherwise (0 turns it off).
+ */
 export function platformFeePercent() {
-  const n = Number(process.env.PLATFORM_FEE_PERCENT ?? 0);
-  return Number.isFinite(n) && n >= 0 && n <= 50 ? n : 0;
+  const raw = process.env.PLATFORM_FEE_PERCENT?.trim();
+  if (!raw) return DEFAULT_FEE_PERCENT;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 && n <= 50 ? n : DEFAULT_FEE_PERCENT;
 }
 
 /** Emails listed in ADMIN_EMAILS (comma separated) can review bar verifications. */

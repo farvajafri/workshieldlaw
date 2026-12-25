@@ -224,7 +224,9 @@ export async function subscriptionCheckout(project: Project) {
   const amount = Number(p.agreedRate ?? p.budget ?? 0);
   if (!(amount > 0)) throw new PaymentError('This engagement has no monthly fee.');
   const fee = feeFor(amount);
-  const share = fee > 0 ? Math.floor((amount / (amount + fee)) * 10000) / 100 : 100;
+  // No transfer_data here: Stripe only routes subscription money by a two-decimal
+  // percentage, which would short the attorney a few cents. Each paid invoice is
+  // transferred instead, for the exact agreed amount (see invoicePaid).
   const session = await stripe().checkout.sessions.create({
     mode: 'subscription',
     client_reference_id: p.id,
@@ -233,7 +235,6 @@ export async function subscriptionCheckout(project: Project) {
     ...customerFields(payer),
     subscription_data: {
       description: `LexBridge subscription: ${p.title}`,
-      transfer_data: { destination: payee.stripeAccountId, amount_percent: share },
       metadata: { projectId: p.id, payerId: payer.id, payeeId: payee.id },
     },
     success_url: `${engagementUrl(p.id)}?paid={CHECKOUT_SESSION_ID}`,
@@ -314,8 +315,82 @@ async function releaseWaitingEscrow(payeeId: string) {
     .select({ projectId: payments.projectId })
     .from(payments)
     .innerJoin(projects, eq(projects.id, payments.projectId))
-    .where(and(eq(payments.payeeId, payeeId), eq(payments.status, 'held'), eq(projects.status, 'completed')));
+    .where(
+      and(eq(payments.payeeId, payeeId), eq(payments.kind, 'escrow'), eq(payments.status, 'held'), eq(projects.status, 'completed')),
+    );
   for (const r of rows) await releaseEscrow(r.projectId).catch((e) => console.error('release failed', r.projectId, e));
+  const retainers = await db
+    .select({ id: payments.id })
+    .from(payments)
+    .where(and(eq(payments.payeeId, payeeId), eq(payments.kind, 'subscription'), eq(payments.status, 'held')));
+  for (const r of retainers) await transferRetainer(r.id).catch((e) => console.error('retainer transfer failed', r.id, e));
+}
+
+/** The charge behind a paid invoice, so a transfer draws on exactly those funds. */
+async function invoiceCharge(invoiceId: string) {
+  const list = await stripe().invoicePayments.list({ invoice: invoiceId, limit: 3 });
+  const pay = (list.data.find((x) => x.status === 'paid') ?? list.data[0])?.payment;
+  if (!pay) return null;
+  if (pay.charge) return typeof pay.charge === 'string' ? pay.charge : pay.charge.id;
+  const piId = typeof pay.payment_intent === 'string' ? pay.payment_intent : pay.payment_intent?.id;
+  if (!piId) return null;
+  const pi = await stripe().paymentIntents.retrieve(piId);
+  return typeof pi.latest_charge === 'string' ? pi.latest_charge : (pi.latest_charge?.id ?? null);
+}
+
+/**
+ * Sends one month's retainer to the attorney, for the exact agreed amount.
+ * Returns false if the attorney can't receive payouts yet; it is sent once they can.
+ */
+async function transferRetainer(paymentId: string) {
+  const [pay] = await db.select().from(payments).where(eq(payments.id, paymentId));
+  if (!pay || pay.kind !== 'subscription') return false;
+  const payee = await loadUser(pay.payeeId);
+  if (!payee?.stripeAccountId || !payee.payoutsEnabled) return false;
+  const stale = new Date(Date.now() - 5 * 60_000);
+  const claimed = await db
+    .update(payments)
+    .set({ status: 'releasing', updatedAt: new Date() })
+    .where(
+      and(
+        eq(payments.id, pay.id),
+        or(eq(payments.status, 'held'), and(eq(payments.status, 'releasing'), lt(payments.updatedAt, stale))),
+      ),
+    )
+    .returning({ id: payments.id });
+  if (!claimed.length) return false;
+  try {
+    const chargeId = pay.chargeId ?? (pay.invoiceId ? await invoiceCharge(pay.invoiceId) : null);
+    const transfer = await stripe().transfers.create(
+      {
+        amount: cents(pay.amount),
+        currency: 'usd',
+        destination: payee.stripeAccountId,
+        transfer_group: `project_${pay.projectId}`,
+        ...(chargeId ? { source_transaction: chargeId } : {}),
+        description: pay.description ?? 'LexBridge monthly retainer',
+        metadata: { paymentId: pay.id, projectId: pay.projectId },
+      },
+      { idempotencyKey: `retainer_${pay.id}` },
+    );
+    await db
+      .update(payments)
+      .set({ status: 'paid', transferId: transfer.id, chargeId, releasedAt: new Date(), updatedAt: new Date() })
+      .where(eq(payments.id, pay.id));
+  } catch (e) {
+    await db.update(payments).set({ status: 'held', updatedAt: new Date() }).where(eq(payments.id, pay.id));
+    throw e;
+  }
+  const [p] = await db.select({ title: projects.title }).from(projects).where(eq(projects.id, pay.projectId));
+  await notify({
+    userId: pay.payeeId,
+    type: 'payment_received',
+    title: `You were paid ${money(pay.amount, { cents: true })}`,
+    body: `This month’s retainer for “${p?.title ?? 'your engagement'}”.`,
+    href: '/payments',
+    projectId: pay.projectId,
+  });
+  return true;
 }
 
 async function releaseReservation(paymentId: string, status: 'expired' | 'failed') {
@@ -442,22 +517,19 @@ async function invoicePaid(invoice: Stripe.Invoice) {
       kind: 'subscription',
       amount: String(share),
       fee: String(Math.max(0, Math.round((total - share) * 100) / 100)),
-      status: 'paid',
+      status: 'held',
       invoiceId: invoice.id,
       description: `Monthly retainer · ${new Date(invoice.created * 1000).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}`,
       paidAt: new Date(),
     })
     .onConflictDoNothing({ target: payments.invoiceId })
     .returning({ id: payments.id });
-  if (!inserted.length) return;
-  await notify({
-    userId: p.hiredId,
-    type: 'payment_received',
-    title: `You were paid ${money(share, { cents: true })}`,
-    body: `This month’s retainer for “${p.title}”.`,
-    href: '/payments',
-    projectId: p.id,
-  });
+  // On a replayed event, retry a transfer that hasn't gone out yet.
+  const [row] = inserted.length
+    ? inserted
+    : await db.select({ id: payments.id }).from(payments).where(eq(payments.invoiceId, invoice.id));
+  // Throws on a Stripe error, so the webhook fails and Stripe retries it.
+  if (row) await transferRetainer(row.id);
 }
 
 async function subscriptionEnded(sub: Stripe.Subscription) {
@@ -521,11 +593,15 @@ export async function handleStripeEvent(event: Stripe.Event) {
 async function chargeRefunded(charge: Stripe.Charge) {
   if (!charge.refunded) return; // partial refunds are left to the dashboard
   const pi = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id;
-  if (!pi) return;
   await db
     .update(payments)
     .set({ status: 'refunded', updatedAt: new Date() })
-    .where(and(eq(payments.paymentIntentId, pi), inArray(payments.status, ['held', 'paid'])));
+    .where(
+      and(
+        pi ? or(eq(payments.paymentIntentId, pi), eq(payments.chargeId, charge.id)) : eq(payments.chargeId, charge.id),
+        inArray(payments.status, ['held', 'paid']),
+      ),
+    );
 }
 
 /** After Checkout redirects back, apply the result without waiting for the webhook. */

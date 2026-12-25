@@ -56,7 +56,15 @@ function Money({ name, id, required, suffix, placeholder }: { name: string; id: 
   );
 }
 
-export function PostWizard({ initialType, defaultState }: { initialType: EngagementType | null; defaultState: string }) {
+export function PostWizard({
+  initialType,
+  defaultState,
+  feePercent,
+}: {
+  initialType: EngagementType | null;
+  defaultState: string;
+  feePercent: number;
+}) {
   const [type, setType] = useState<EngagementType | null>(initialType);
   const [step, setStep] = useState(initialType ? 1 : 0);
   const [summary, setSummary] = useState<Record<string, string>>({});
@@ -298,7 +306,12 @@ export function PostWizard({ initialType, defaultState }: { initialType: Engagem
           {/* Step 2: compensation */}
           <fieldset ref={(el) => { stepRefs.current[2] = el; }} className={cn('space-y-6', step !== 2 && 'hidden')}>
             <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-              <h2 className="mb-5 text-base font-semibold text-slate-900">Compensation</h2>
+              <h2 className="mb-1 text-base font-semibold text-slate-900">Compensation</h2>
+              <p className="mb-5 text-sm text-slate-500">
+                {feePercent > 0
+                  ? `The attorney receives the full amount you set. A ${feePercent}% LexBridge service fee is added when you pay.`
+                  : 'The attorney receives the full amount you set.'}
+              </p>
               <div className="grid gap-5 sm:grid-cols-2">
                 {type === 'hearing' && (
                   <>

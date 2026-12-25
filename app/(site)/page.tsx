@@ -23,7 +23,7 @@ import {
 import { Logo, TYPE_STYLE, btn, cn } from '@/components/ui';
 import { ENGAGEMENT, PRACTICE_AREAS, type EngagementType } from '@/lib/constants';
 import { getSession } from '@/lib/session';
-import { paymentsEnabled } from '@/lib/config';
+import { paymentsEnabled, platformFeePercent } from '@/lib/config';
 
 const TYPE_POINTS: Record<EngagementType, string[]> = {
   hearing: ['In person, video or telephonic', 'Instant book: first qualified attorney is hired', 'Appearance report and next date, in writing'],
@@ -96,6 +96,7 @@ export default async function LandingPage() {
   const session = await getSession();
   const signedIn = Boolean(session);
   const payments = paymentsEnabled();
+  const fee = platformFeePercent();
 
   return (
     <div className="bg-white">
@@ -364,7 +365,9 @@ export default async function LandingPage() {
                 ? [
                     [
                       'How does payment work?',
-                      'Through Stripe. Flat-fee work and appearances are funded when you hire, held by LexBridge, and released to the attorney when you mark the work complete. Approved hourly time is paid as you go, and subscriptions bill monthly.',
+                      `Through Stripe. Flat-fee work and appearances are funded when you hire, held by LexBridge, and released to the attorney when you mark the work complete. Approved hourly time is paid as you go, and subscriptions bill monthly.${
+                        fee > 0 ? ` The hiring attorney pays a ${fee}% service fee on top; the attorney doing the work receives their full rate.` : ''
+                      }`,
                     ],
                   ]
                 : []),

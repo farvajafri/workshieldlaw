@@ -71,7 +71,7 @@ Each switches on when its settings are present. With none of them, LexBridge sti
 | `CRON_SECRET` | Protects `/api/cron`, which sends next-day hearing reminders and retries emails that failed. `vercel.json` runs it daily; Vercel sends the secret automatically. |
 | `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Stores files in S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2…) instead of Postgres, up to 25 MB each. Add `S3_ENDPOINT` (e.g. `https://<account>.r2.cloudflarestorage.com`) for anything but AWS, and `S3_REGION` for AWS regions other than `us-east-1`. |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Turns on payments. |
-| `PLATFORM_FEE_PERCENT` | Service fee charged to the hiring attorney on top of the attorney's rate. Default `0`. |
+| `PLATFORM_FEE_PERCENT` | Service fee charged to the hiring attorney on top of the attorney's rate. Default `10`; set `0` to charge no fee. |
 
 ### Files in S3 or R2
 
@@ -93,9 +93,9 @@ How money moves:
 
 - **Flat fee and hearings**: the poster pays through Stripe Checkout after hiring. LexBridge holds the funds and transfers them to the attorney when the poster marks the work complete. Work can't be marked complete until it's funded.
 - **Hourly**: the poster pays for approved time; it goes straight to the attorney.
-- **Subscriptions**: Stripe bills the poster monthly and routes the attorney's share each month. Ending the engagement stops billing at the end of the paid month; a fixed term ends on its own.
+- **Subscriptions**: Stripe bills the poster monthly; when each invoice is paid, LexBridge transfers the attorney's exact monthly rate. Ending the engagement stops billing at the end of the paid month; a fixed term ends on its own.
 - Attorneys must finish payout setup before they can apply or claim work while payments are on.
-- Stripe's processing fees come out of LexBridge's share. With `PLATFORM_FEE_PERCENT=0`, LexBridge pays them.
+- The attorney always receives the full agreed rate. The service fee (10% by default) is added to what the poster pays, and Stripe's processing fees come out of LexBridge's share of it.
 - Refunds and disputes are handled in the Stripe dashboard. A full refund of held escrow marks it refunded, so it is never released.
 
 For local testing, `STRIPE_API_BASE=http://localhost:12111` points the app at [stripe-mock](https://github.com/stripe/stripe-mock).

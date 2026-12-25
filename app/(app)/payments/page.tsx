@@ -35,7 +35,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
 
   const rows = await listUserPayments(u.id);
   const received = rows.filter((r) => r.pay.payeeId === u.id && ['released', 'paid'].includes(r.pay.status));
-  const held = rows.filter((r) => ['held', 'releasing'].includes(r.pay.status));
+  const held = rows.filter((r) => r.pay.kind === 'escrow' && ['held', 'releasing'].includes(r.pay.status));
   const paid = rows.filter((r) => r.pay.payerId === u.id);
   const sum = (list: typeof rows, withFee = false) =>
     list.reduce((t, r) => t + Number(r.pay.amount) + (withFee ? Number(r.pay.fee) : 0), 0);
@@ -109,7 +109,10 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
               <tbody className="divide-y divide-slate-100">
                 {rows.map(({ pay, title, engagementType }) => {
                   const incoming = pay.payeeId === u.id;
-                  const status = STATUS[pay.status] ?? { label: pay.status, tone: 'bg-slate-100 text-slate-600 ring-slate-200' };
+                  const status =
+                    pay.kind === 'subscription' && (pay.status === 'held' || pay.status === 'releasing')
+                      ? { label: 'Awaiting payout', tone: 'bg-amber-50 text-amber-700 ring-amber-200' }
+                      : (STATUS[pay.status] ?? { label: pay.status, tone: 'bg-slate-100 text-slate-600 ring-slate-200' });
                   const total = Number(pay.amount) + (incoming ? 0 : Number(pay.fee));
                   return (
                     <tr key={pay.id}>
